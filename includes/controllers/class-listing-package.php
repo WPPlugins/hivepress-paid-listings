@@ -8,6 +8,7 @@
 namespace HivePress\Controllers;
 
 use HivePress\Helpers as hp;
+use HivePress\Models;
 use HivePress\Blocks;
 
 // Exit if accessed directly.
@@ -18,43 +19,30 @@ defined( 'ABSPATH' ) || exit;
  *
  * @class Listing_Package
  */
-class Listing_Package extends Controller {
+final class Listing_Package extends Controller {
 
 	/**
-	 * Controller name.
-	 *
-	 * @var string
-	 */
-	protected static $name;
-
-	/**
-	 * Controller routes.
-	 *
-	 * @var array
-	 */
-	protected static $routes = [];
-
-	/**
-	 * Class initializer.
+	 * Class constructor.
 	 *
 	 * @param array $args Controller arguments.
 	 */
-	public static function init( $args = [] ) {
+	public function __construct( $args = [] ) {
 		$args = hp\merge_arrays(
 			[
 				'routes' => [
-					'submit_package' => [
-						'title'    => esc_html__( 'Select Package', 'hivepress-paid-listings' ),
-						'path'     => '/submit-listing/package/?(?P<listing_package_id>\d+)?',
-						'redirect' => 'redirect_listing_submit_package_page',
-						'action'   => 'render_listing_submit_package_page',
+					'listing_submit_package_page' => [
+						'title'    => esc_html_x( 'Select Package', 'imperative', 'hivepress-paid-listings' ),
+						'base'     => 'listing_submit_page',
+						'path'     => '/package/?(?P<listing_package_id>\d+)?',
+						'redirect' => [ $this, 'redirect_listing_submit_package_page' ],
+						'action'   => [ $this, 'render_listing_submit_package_page' ],
 					],
 				],
 			],
 			$args
 		);
 
-		parent::init( $args );
+		parent::__construct( $args );
 	}
 
 	/**
@@ -64,76 +52,70 @@ class Listing_Package extends Controller {
 	 */
 	public function redirect_listing_submit_package_page() {
 
-		// Check authentication.
-		if ( ! is_user_logged_in() ) {
-			return add_query_arg( 'redirect', rawurlencode( hp\get_current_url() ), User::get_url( 'login_user' ) );
+		// Check packages.
+		if ( ! Models\Listing_Package::query()->filter(
+			[
+				'status' => 'publish',
+			]
+		)->get_first_id() ) {
+			return true;
 		}
 
-		// Check listing limit.
+		// Get user packages.
+		$user_packages = Models\User_Listing_Package::query()->filter(
+			[
+				'user' => get_current_user_id(),
+			]
+		)->get()->serialize();
+
+		// Check submission limit.
 		if ( array_sum(
-			wp_list_pluck(
-				get_comments(
-					[
-						'type'    => 'hp_listing_package',
-						'user_id' => get_current_user_id(),
-					]
-				),
-				'comment_karma'
+			array_map(
+				function( $user_package ) {
+					return $user_package->get_submit_limit();
+				},
+				$user_packages
 			)
 		) > 0 ) {
 			return true;
 		}
 
-		// Get package ID.
-		$package_id = absint( get_query_var( 'hp_listing_package_id' ) );
+		if ( hivepress()->request->get_param( 'listing_package_id' ) ) {
 
-		// Check packages.
-		if ( hp\get_post_id(
-			[
-				'post_type'   => 'hp_listing_package',
-				'post_status' => 'publish',
-				'post__in'    => 0 === $package_id ? [] : [ $package_id ],
-			]
-		) === 0 ) {
-			return true;
-		}
+			// Get package.
+			$package = Models\Listing_Package::query()->get_by_id( hivepress()->request->get_param( 'listing_package_id' ) );
 
-		if ( 0 !== $package_id ) {
+			if ( $package && $package->get_status() === 'publish' ) {
+				if ( hp\is_plugin_active( 'woocommerce' ) && $package->get_product__id() ) {
 
-			// Get product ID.
-			$product_id = absint( wp_get_post_parent_id( $package_id ) );
+					// Add product to cart.
+					WC()->cart->empty_cart();
+					WC()->cart->add_to_cart( $package->get_product__id() );
 
-			if ( class_exists( 'WooCommerce' ) && 0 !== $product_id ) {
+					return wc_get_page_permalink( 'checkout' );
+				}
 
-				// Add product to cart.
-				WC()->cart->empty_cart();
-				WC()->cart->add_to_cart( $product_id );
+				if ( empty( $user_packages ) ) {
 
-				return wc_get_page_permalink( 'checkout' );
-			} elseif ( count(
-				get_comments(
-					[
-						'type'    => 'hp_listing_package',
-						'post_id' => $package_id,
-						'user_id' => get_current_user_id(),
-						'number'  => 1,
-						'fields'  => 'ids',
-					]
-				)
-			) === 0 ) {
-				wp_insert_comment(
-					[
-						'comment_type'     => 'hp_listing_package',
-						'comment_approved' => 1,
-						'comment_post_ID'  => $package_id,
-						'user_id'          => get_current_user_id(),
-						'comment_karma'    => absint( get_post_meta( $package_id, 'hp_submission_limit', true ) ),
-						'comment_content'  => get_the_title( $package_id ),
-					]
-				);
+					// Add user package.
+					$user_package = ( new Models\User_Listing_Package() )->fill(
+						array_merge(
+							$package->serialize(),
+							[
+								'user'    => get_current_user_id(),
+								'package' => $package->get_id(),
+								'default' => true,
+							]
+						)
+					);
 
-				return true;
+					if ( $user_package->save() ) {
+						return true;
+					}
+				}
 			}
+
+			return hivepress()->router->get_url( 'listing_submit_package_page' );
 		}
 
 		return false;
